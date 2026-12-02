@@ -369,7 +369,7 @@ int get_endpoint_gw_ip(const char *server_ip, int is_ipv6, const char *tun_if_na
 {
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
     defined(__DragonFly__) || defined(__NetBSD__)
-    char        cmd[384];
+    char        cmd[512];
     char        out[128];
     char       *sp, *rest;
     const char *p, *val;
@@ -383,10 +383,10 @@ int get_endpoint_gw_ip(const char *server_ip, int is_ipv6, const char *tun_if_na
     if (snprintf(cmd, sizeof cmd,
                  "route -n get %s %s 2>/dev/null|awk "
                  "'/destination:/{d=$2}/gateway:/{g=$2}/interface:/{i=$2}"
-                 "/flags:.*BLACKHOLE/{b=1}"
+                 "/flags:/{if(/BLACKHOLE/)b=1;if(/GATEWAY/)r=1}"
                  "END{if(!i||!d)exit 1;"
                  "if(b){print i\" blackhole\";exit}"
-                 "if(d!=\"default\"&&d!=\"0.0.0.0\"&&d!=\"::\"){print i\" direct\";exit}"
+                 "if(!r&&d!=\"default\"&&d!=\"0.0.0.0\"&&d!=\"::\"){print i\" direct\";exit}"
                  "if(!g||g~/^link#/){print i\" nogw\";exit}"
                  "print i\" default \"g}'",
                  is_ipv6 ? "-inet6" : "-inet", server_ip) >= (int) sizeof cmd) {
