@@ -626,7 +626,9 @@ static int event_loop(Context *context)
     if (fds[POLLFD_LISTENER].revents & POLLIN) {
         new_client_fd = tcp_accept(context, context->listen_fd);
         if (new_client_fd == -1) {
-            perror("Accepting a new client failed");
+            if (errno != EBUSY && errno != EACCES) {
+                perror("Accepting a new client failed");
+            }
             return 0;
         }
         if (context->client_fd != -1) {
