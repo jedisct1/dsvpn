@@ -887,6 +887,9 @@ int main(int argc, char *argv[])
         return 1;
     }
     printf("Interface: [%s]\n", context.if_name);
+    if (tun_ips_in_use(context.if_name, context.local_tun_ip, context.remote_tun_ip) != 0) {
+        return 1;
+    }
     if (tun_set_mtu(context.if_name, DEFAULT_MTU) != 0) {
         perror("mtu");
     }

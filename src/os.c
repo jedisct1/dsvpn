@@ -1,6 +1,8 @@
 #include "os.h"
 #include "vpn.h"
 
+#include <ifaddrs.h>
+
 #if defined(__DragonFly__)
 #include <net/tun/if_tun.h>
 #elif defined(__FreeBSD__) || defined(__NetBSD__)
@@ -472,6 +474,48 @@ int tcp_opts(int fd)
                       sizeof(unsigned int));
 #endif
     return 0;
+}
+
+static int sockaddr_matches_ipv4(const struct sockaddr *sa, const struct in_addr *in)
+{
+    return sa != NULL && sa->sa_family == AF_INET &&
+           ((const struct sockaddr_in *) (const void *) sa)->sin_addr.s_addr == in->s_addr;
+}
+
+int tun_ips_in_use(const char *if_name, const char *local_tun_ip, const char *remote_tun_ip)
+{
+    const struct sockaddr *peer;
+    struct ifaddrs        *ifas, *ifa;
+    struct in_addr         local, remote;
+    const char            *used = NULL;
+
+    if (inet_pton(AF_INET, local_tun_ip, &local) != 1 ||
+        inet_pton(AF_INET, remote_tun_ip, &remote) != 1 || getifaddrs(&ifas) != 0) {
+        return 0;
+    }
+    for (ifa = ifas; ifa != NULL; ifa = ifa->ifa_next) {
+        if (strcmp(ifa->ifa_name, if_name) == 0) {
+            continue;
+        }
+        /* A down interface keeps its own address, but its peer route is gone */
+        peer = (ifa->ifa_flags & (IFF_UP | IFF_POINTOPOINT)) == (IFF_UP | IFF_POINTOPOINT)
+                   ? ifa->ifa_dstaddr
+                   : NULL;
+        if (sockaddr_matches_ipv4(ifa->ifa_addr, &remote) || sockaddr_matches_ipv4(peer, &remote)) {
+            used = remote_tun_ip;
+        } else if (sockaddr_matches_ipv4(peer, &local)) {
+            used = local_tun_ip;
+        }
+        if (used != NULL) {
+            fprintf(stderr,
+                    "Tunnel address [%s] is already used by [%s], probably by another VPN.\n"
+                    "Pick different local and remote tunnel addresses.\n",
+                    used, ifa->ifa_name);
+            break;
+        }
+    }
+    freeifaddrs(ifas);
+    return used != NULL;
 }
 
 static void report_cmd_failure(char *const *args, const char *reason)

@@ -46,6 +46,9 @@ int get_default_ext_if_name(char *if_name, size_t sizeof_if_name, int is_ipv6);
 
 int tcp_opts(int fd);
 
+/* Returns 1 when another tunnel on this host would take the replies meant for ours */
+int tun_ips_in_use(const char *if_name, const char *local_tun_ip, const char *remote_tun_ip);
+
 int tun_create(char if_name[IFNAMSIZ], const char *wanted_name);
 
 int tun_set_mtu(const char *if_name, int mtu);
