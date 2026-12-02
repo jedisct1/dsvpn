@@ -291,10 +291,28 @@ static void client_disconnect(Context *context)
     memset(context->uc_st, 0, sizeof context->uc_st);
 }
 
+static const uint8_t kx_flags_marker[7] = { 'd', 's', 'v', 'p', 'n', 0, 1 };
+
+#define KX_FLAGS_LEN (sizeof kx_flags_marker + 1)
+#define KX_FLAG_IPV6 0x01
+
+static void kx_mask_flags(const uint32_t st[12], uint8_t out[KX_FLAGS_LEN], const uint8_t reply[32])
+{
+    uint32_t st_copy[12];
+    uint8_t  mask[32];
+    size_t   i;
+
+    memcpy(st_copy, st, sizeof st_copy);
+    uc_hash(st_copy, mask, reply + KX_FLAGS_LEN, 32 - KX_FLAGS_LEN);
+    for (i = 0; i < KX_FLAGS_LEN; i++) {
+        out[i] = reply[i] ^ mask[i];
+    }
+}
+
 static int server_key_exchange(Context *context, const int client_fd)
 {
     uint32_t st[12];
-    uint8_t  pkt1[32 + 8 + 32], pkt2[32 + 1 + 32];
+    uint8_t  pkt1[32 + 8 + 32], pkt2[32 + 32];
     uint8_t  h[32];
     uint8_t  k[32];
     uint8_t  iv[16] = { 0 };
@@ -306,7 +324,7 @@ static int server_key_exchange(Context *context, const int client_fd)
         return -1;
     }
     uc_hash(st, h, pkt1, 32 + 8);
-    if (memcmp(h, pkt1 + 32 + 8, 32) != 0) {
+    if (memcmp(h, pkt1 + 32 + 8, 32) != 0) { /* Not constant-time, but this can't leak any keys */
         return -1;
     }
     memcpy(&ts, pkt1 + 32, 8);
@@ -319,8 +337,10 @@ static int server_key_exchange(Context *context, const int client_fd)
         return -1;
     }
     uc_randombytes_buf(pkt2, 32);
-    pkt2[32] = (uint8_t) context->ipv6;
-    uc_hash(st, pkt2 + 32 + 1, pkt2, 32 + 1);
+    memcpy(pkt2, kx_flags_marker, sizeof kx_flags_marker);
+    pkt2[sizeof kx_flags_marker] = context->ipv6 ? KX_FLAG_IPV6 : 0;
+    kx_mask_flags(st, pkt2, pkt2);
+    uc_hash(st, pkt2 + 32, pkt2, 32);
     if (safe_write_partial(client_fd, pkt2, sizeof pkt2) != sizeof pkt2) {
         return -1;
     }
@@ -379,7 +399,8 @@ static int tcp_accept(Context *context, int listen_fd)
 static int client_key_exchange(Context *context)
 {
     uint32_t st[12];
-    uint8_t  pkt1[32 + 8 + 32], pkt2[32 + 1 + 32];
+    uint8_t  pkt1[32 + 8 + 32], pkt2[32 + 32];
+    uint8_t  flags[KX_FLAGS_LEN];
     uint8_t  h[32];
     uint8_t  k[32];
     uint8_t  iv[16] = { 0 };
@@ -397,11 +418,13 @@ static int client_key_exchange(Context *context)
     if (safe_read(context->client_fd, pkt2, sizeof pkt2, TIMEOUT) != sizeof pkt2) {
         return -1;
     }
-    uc_hash(st, h, pkt2, 32 + 1);
-    if (memcmp(h, pkt2 + 32 + 1, 32) != 0) {
+    kx_mask_flags(st, flags, pkt2);
+    uc_hash(st, h, pkt2, 32);
+    if (memcmp(h, pkt2 + 32, 32) != 0) { /* Not constant-time, but this can't leak any keys */
         return -1;
     }
-    context->ipv6_available = (pkt2[32] & 1) != 0;
+    context->ipv6_available = memcmp(flags, kx_flags_marker, sizeof kx_flags_marker) == 0 &&
+                              (flags[sizeof kx_flags_marker] & KX_FLAG_IPV6) != 0;
     uc_hash(st, k, NULL, 0);
     iv[0] = context->is_server;
     uc_state_init(context->uc_st[0], k, iv);
