@@ -17,7 +17,7 @@ Features:
 * Small (~25 KB), with an equally small and readable code base. No external dependencies.
 * Works out of the box. No lousy documentation to read. No configuration file. No post-configuration. Run a single-line command on the server, a similar one on the client and you're done. No firewall and routing rules to manually mess with.
 * Works on Linux (kernel >= 3.17), macOS and OpenBSD, as well as DragonFly BSD, FreeBSD and NetBSD in client and point-to-point modes. Adding support for other operating systems is trivial.
-* Doesn't leak between reconnects if the network doesn't change. Blocks IPv6 on the client to prevent IPv6 leaks.
+* Doesn't leak between reconnects if the network doesn't change. Blocks IPv6 on the client to prevent IPv6 leaks, or tunnels it if you ask for it.
 
 ## Installation
 
@@ -97,6 +97,7 @@ dsvpn   "server"
         <local tun ip>|"auto"
         <remote tun ip>|"auto"
         <external ip>|"auto"
+        "ipv6"|"auto"
 
 dsvpn   "client"
         <key file>
@@ -106,6 +107,7 @@ dsvpn   "client"
         <local tun ip>|"auto"
         <remote tun ip>|"auto"
         <gateway ip>|"auto"
+        "ipv6"|"auto"
 ```
 
 * `server`|`client`: use `server` on the server, and `client` on clients.
@@ -116,7 +118,8 @@ dsvpn   "client"
 * `<local tun ip>`: local IP address of the tunnel. Use any private IP address that you don't use here.
 * `<remote tun ip>`: remote IP address of the tunnel. See above. The local and remote tunnel IPs must the same on the client and on the server, just reversed. For some reason, I tend to pick `192.168.192.254` for the server, and `192.168.192.1` for the client. These values will be used if you put `auto` for the local and remote tunnel IPs.
 * `<external ip>` (server only): the external IP address of the server. Can be left to `"auto"`.
-* `<gateway ip>` (client only): the internal router IP address. The first line printed by `netstat -rn` will tell you (`gateway`).
+* `<gateway ip>` (client only): the internal router IP address. The first line printed by `netstat -rn` will tell you (`gateway`). Ignored on Linux.
+* `"ipv6"|"auto"`: by default (`auto`), IPv6 is blocked on the client so it can't leak outside the VPN. Set it to `ipv6` on both the server and the client to send IPv6 traffic through the VPN instead.
 
 If all the remaining parameters of a command would be `auto`, they don't have to be specified.
 
