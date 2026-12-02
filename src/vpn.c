@@ -34,7 +34,9 @@ typedef struct Context_ {
     char          server_ip[64];
     char          if_name[IFNAMSIZ];
     int           is_server;
+    int           wanted_ipv6;
     int           ipv6;
+    int           ipv6_available;
     int           server_is_ipv6;
     int           ext_gw_from_default;
     int           tun_fd;
@@ -111,8 +113,8 @@ static int undo_cmds(const char *substs[][2], Cmds cmds, uint32_t *applied, int 
 
 static void cleanup_stale_rules(const Context *context)
 {
-    const Cmds tables[] = { firewall_ipv6_cmds(0, context->ipv6), firewall_rules_cmds(0),
-                            firewall_gw_cmds(0) };
+    const Cmds tables[] = { firewall_ipv6_cmds(0, 0), firewall_ipv6_cmds(0, 1),
+                            firewall_rules_cmds(0), firewall_gw_cmds(0) };
     uint32_t   all;
     size_t     i;
 
@@ -122,11 +124,36 @@ static void cleanup_stale_rules(const Context *context)
     }
 }
 
+static int apply_ipv6_rules(Context *context)
+{
+    Cmds ipv6_cmds;
+
+    /* Never switch while IPv6 rules are in place, since that could briefly leak IPv6 */
+    if (context->applied_ipv6 == 0) {
+        context->ipv6 = context->wanted_ipv6 && context->ipv6_available;
+    }
+    ipv6_cmds = firewall_ipv6_cmds(context->is_server, context->ipv6);
+    if (apply_cmds(context->substs, ipv6_cmds, &context->applied_ipv6) == 0 &&
+        (!context->is_server || server_forwarding_setup(1, context->ext_if_name6) == 0)) {
+        return 0;
+    }
+    if (!context->ipv6 || (context->is_server && context->ext_if_name[0] == 0) ||
+        undo_cmds(context->substs, ipv6_cmds, &context->applied_ipv6, 0) != 0) {
+        return -1;
+    }
+    context->ipv6 = 0;
+    if (apply_cmds(context->substs, firewall_ipv6_cmds(context->is_server, 0),
+                   &context->applied_ipv6) != 0) {
+        return -1;
+    }
+    fprintf(stderr, "Unable to set up IPv6, continuing with IPv4 only\n");
+    return 0;
+}
+
 static int firewall_rules(Context *context, int set)
 {
     const Cmds gw_cmds   = firewall_gw_cmds(context->is_server);
     const Cmds base_cmds = firewall_rules_cmds(context->is_server);
-    const Cmds ipv6_cmds = firewall_ipv6_cmds(context->is_server, context->ipv6);
     int        failed    = 0;
 
     if (set ? context->firewall_rules_set == 1
@@ -141,16 +168,16 @@ static int firewall_rules(Context *context, int set)
                     "added yet.\n");
             return 0;
         }
-        if ((!context->is_server ||
-             server_forwarding_setup(context->ipv6, context->ext_if_name6) == 0) &&
+        if ((!context->is_server || server_forwarding_setup(0, context->ext_if_name) == 0) &&
             apply_cmds(context->substs, gw_cmds, &context->applied_gw) == 0 &&
             apply_cmds(context->substs, base_cmds, &context->applied_base) == 0 &&
-            apply_cmds(context->substs, ipv6_cmds, &context->applied_ipv6) == 0) {
+            apply_ipv6_rules(context) == 0) {
             context->firewall_rules_set = 1;
             return 0;
         }
     }
-    failed |= undo_cmds(context->substs, ipv6_cmds, &context->applied_ipv6, 0) != 0;
+    failed |= undo_cmds(context->substs, firewall_ipv6_cmds(context->is_server, context->ipv6),
+                        &context->applied_ipv6, 0) != 0;
     failed |= undo_cmds(context->substs, base_cmds, &context->applied_base, 0) != 0;
     failed |= undo_cmds(context->substs, gw_cmds, &context->applied_gw, 0) != 0;
     context->firewall_rules_set = 0;
@@ -267,7 +294,7 @@ static void client_disconnect(Context *context)
 static int server_key_exchange(Context *context, const int client_fd)
 {
     uint32_t st[12];
-    uint8_t  pkt1[32 + 8 + 32], pkt2[32 + 32];
+    uint8_t  pkt1[32 + 8 + 32], pkt2[32 + 1 + 32];
     uint8_t  h[32];
     uint8_t  k[32];
     uint8_t  iv[16] = { 0 };
@@ -292,7 +319,8 @@ static int server_key_exchange(Context *context, const int client_fd)
         return -1;
     }
     uc_randombytes_buf(pkt2, 32);
-    uc_hash(st, pkt2 + 32, pkt2, 32);
+    pkt2[32] = (uint8_t) context->ipv6;
+    uc_hash(st, pkt2 + 32 + 1, pkt2, 32 + 1);
     if (safe_write_partial(client_fd, pkt2, sizeof pkt2) != sizeof pkt2) {
         return -1;
     }
@@ -351,7 +379,7 @@ static int tcp_accept(Context *context, int listen_fd)
 static int client_key_exchange(Context *context)
 {
     uint32_t st[12];
-    uint8_t  pkt1[32 + 8 + 32], pkt2[32 + 32];
+    uint8_t  pkt1[32 + 8 + 32], pkt2[32 + 1 + 32];
     uint8_t  h[32];
     uint8_t  k[32];
     uint8_t  iv[16] = { 0 };
@@ -369,10 +397,11 @@ static int client_key_exchange(Context *context)
     if (safe_read(context->client_fd, pkt2, sizeof pkt2, TIMEOUT) != sizeof pkt2) {
         return -1;
     }
-    uc_hash(st, h, pkt2, 32);
-    if (memcmp(h, pkt2 + 32, 32) != 0) {
+    uc_hash(st, h, pkt2, 32 + 1);
+    if (memcmp(h, pkt2 + 32 + 1, 32) != 0) {
         return -1;
     }
+    context->ipv6_available = (pkt2[32] & 1) != 0;
     uc_hash(st, k, NULL, 0);
     iv[0] = context->is_server;
     uc_state_init(context->uc_st[0], k, iv);
@@ -475,6 +504,12 @@ static int client_connect(Context *context)
         client_disconnect(context);
         sleep(1);
         return -1;
+    }
+    if (context->wanted_ipv6 && !context->ipv6_available) {
+        puts(context->firewall_rules_set && context->ipv6
+                 ? "The server doesn't support IPv6 anymore, so IPv6 sent through the VPN will be "
+                   "dropped"
+                 : "The server doesn't support IPv6, so IPv6 won't go through the VPN");
     }
     if (firewall_rules(context, 1) != 0) {
         client_disconnect(context);
@@ -718,11 +753,11 @@ __attribute__((noreturn)) static void usage(void)
          "\n"
          "dsvpn\t\"server\"\n\t<key file>\n\t<vpn server ip or name>|\"auto\"\n\t<vpn "
          "server port>|\"auto\"\n\t<tun interface>|\"auto\"\n\t<local tun "
-         "ip>|\"auto\"\n\t<remote tun ip>|\"auto\"\n\t<external ip>|\"auto\"\n\t\"ipv6\"|\"auto\""
+         "ip>|\"auto\"\n\t<remote tun ip>|\"auto\"\n\t<external ip>|\"auto\"\n\t\"noipv6\"|\"auto\""
          "\n\n"
          "dsvpn\t\"client\"\n\t<key file>\n\t<vpn server ip or name>\n\t<vpn server "
          "port>|\"auto\"\n\t<tun interface>|\"auto\"\n\t<local tun "
-         "ip>|\"auto\"\n\t<remote tun ip>|\"auto\"\n\t<gateway ip>|\"auto\"\n\t\"ipv6\"|\"auto\""
+         "ip>|\"auto\"\n\t<remote tun ip>|\"auto\"\n\t<gateway ip>|\"auto\"\n\t\"noipv6\"|\"auto\""
          "\n\n"
          "Example:\n\n[server]\n\tdd if=/dev/urandom of=vpn.key count=1 bs=32\t# create key\n"
          "\tbase64 < vpn.key\t\t# copy key as a string\n\tsudo ./dsvpn server vpn.key\t# listen on "
@@ -806,30 +841,30 @@ int main(int argc, char *argv[])
                                    ? (context.is_server ? DEFAULT_CLIENT_IP : DEFAULT_SERVER_IP)
                                    : argv[7];
     context.wanted_ext_gw_ip = (argc <= 8 || strcmp(argv[8], "auto") == 0) ? NULL : argv[8];
+    context.wanted_ipv6      = 1;
     if (argc > 9) {
-        if (strcmp(argv[9], "ipv6") == 0) {
-            context.ipv6 = 1;
+        if (strcmp(argv[9], "noipv6") == 0) {
+            context.wanted_ipv6 = 0;
         } else if (strcmp(argv[9], "auto") != 0) {
             usage();
         }
     }
     if (context.is_server) {
         (void) get_default_ext_if_name(context.ext_if_name, sizeof context.ext_if_name, 0);
-        if (context.ipv6) {
+        if (context.wanted_ipv6) {
             (void) get_default_ext_if_name(context.ext_if_name6, sizeof context.ext_if_name6, 1);
-#ifdef __linux__
-            if (context.ext_if_name6[0] == 0) {
-                fprintf(stderr, "Unable to automatically determine the external IPv6 interface\n");
-                return 1;
-            }
-#endif
-            if (context.ext_if_name[0] == 0) {
-                fprintf(stderr, "No IPv4 default interface found; skipping IPv4 NAT rules\n");
-            }
-        } else if (context.ext_if_name[0] == 0) {
+        }
+        if (context.ext_if_name[0] == 0 && context.ext_if_name6[0] == 0) {
             fprintf(stderr, "Unable to automatically determine the external interface\n");
             return 1;
         }
+        if (context.ext_if_name[0] == 0) {
+            fprintf(stderr, "No IPv4 default route found, continuing with IPv6 only\n");
+        }
+        if (context.wanted_ipv6 && context.ext_if_name6[0] == 0) {
+            fprintf(stderr, "No IPv6 default route found, continuing with IPv4 only\n");
+        }
+        context.ipv6_available = context.ext_if_name6[0] != 0;
     }
     if (get_tun6_addresses(&context) != 0) {
         fprintf(stderr, "Invalid local or remote tunnel IPv4 address\n");
@@ -876,13 +911,12 @@ int main(int argc, char *argv[])
         }
 #ifdef __OpenBSD__
         if (context.ipv6) {
-            const char *if6 = context.ext_if_name6[0] != 0 ? context.ext_if_name6 : "egress";
             printf("\nAdd the following rules to /etc/pf.conf (adjusted to your policy):\n");
             if (context.ext_if_name[0] != 0) {
                 printf("pass out from %s nat-to egress\n", context.remote_tun_ip);
             }
-            printf("pass out on %s inet6 from %s/128 nat-to (%s:0)\n\n", if6,
-                   context.remote_tun_ip6, if6);
+            printf("pass out on %s inet6 from %s/128 nat-to (%s:0)\n\n", context.ext_if_name6,
+                   context.remote_tun_ip6, context.ext_if_name6);
         } else {
             printf("\nAdd the following rule to /etc/pf.conf:\npass out from %s nat-to egress\n\n",
                    context.remote_tun_ip);

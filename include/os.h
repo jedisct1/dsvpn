@@ -22,7 +22,7 @@ Cmds firewall_gw_cmds(int is_server);
 
 Cmds firewall_ipv6_cmds(int is_server, int ipv6);
 
-int server_forwarding_setup(int ipv6, const char *ext_if_name6);
+int server_forwarding_setup(int is_ipv6, const char *ext_if_name);
 
 /*
  * Returns 0 on success and -1 on failure.

@@ -624,7 +624,6 @@ static int linux_write_sysctl_str(const char *path, const char *str)
     return close(fd);
 }
 
-#ifndef NO_DEFAULT_ROUTES
 static int linux_ipv6_supported(void)
 {
     int fd = socket(AF_INET6, SOCK_DGRAM, 0);
@@ -635,7 +634,6 @@ static int linux_ipv6_supported(void)
     (void) close(fd);
     return 1;
 }
-#endif
 
 static int linux_enable_sysctl(const char *path)
 {
@@ -653,23 +651,24 @@ static int linux_enable_sysctl(const char *path)
 }
 
 /*
+ * Skipped when that address family has no uplink.
  * Only turn forwarding on when it's off, so containers with a read-only /proc/sys still work.
  * With IPv6 forwarding on, the uplink needs accept_ra=2 to keep its default route.
  */
-int server_forwarding_setup(int ipv6, const char *ext_if_name6)
+int server_forwarding_setup(int is_ipv6, const char *ext_if_name)
 {
     const char *fwd6_path = "/proc/sys/net/ipv6/conf/all/forwarding";
     char        path[128];
     char        fwd_val, ra_val;
     int         n;
 
-    if (linux_enable_sysctl("/proc/sys/net/ipv4/ip_forward") != 0) {
-        return -1;
-    }
-    if (!ipv6) {
+    if (*ext_if_name == 0) {
         return 0;
     }
-    if (ext_if_name6 == NULL || *ext_if_name6 == 0 || strchr(ext_if_name6, '/') != NULL) {
+    if (!is_ipv6) {
+        return linux_enable_sysctl("/proc/sys/net/ipv4/ip_forward");
+    }
+    if (strchr(ext_if_name, '/') != NULL) {
         return -1;
     }
     if (linux_read_sysctl_char(fwd6_path, &fwd_val) != 0) {
@@ -679,22 +678,22 @@ int server_forwarding_setup(int ipv6, const char *ext_if_name6)
     if (fwd_val != '0') {
         return 0;
     }
-    n = snprintf(path, sizeof path, "/proc/sys/net/ipv6/conf/%s/accept_ra", ext_if_name6);
+    n = snprintf(path, sizeof path, "/proc/sys/net/ipv6/conf/%s/accept_ra", ext_if_name);
     if (n < 0 || (size_t) n >= sizeof path || linux_read_sysctl_char(path, &ra_val) != 0) {
-        fprintf(stderr, "Unable to read accept_ra for %s\n", ext_if_name6);
+        fprintf(stderr, "Unable to read accept_ra for %s\n", ext_if_name);
         return -1;
     }
     if (ra_val == '1' && linux_write_sysctl_str(path, "2\n") != 0) {
-        fprintf(stderr, "Unable to set accept_ra=2 on %s\n", ext_if_name6);
+        fprintf(stderr, "Unable to set accept_ra=2 on %s\n", ext_if_name);
         return -1;
     }
     return linux_enable_sysctl(fwd6_path);
 }
 #else
-int server_forwarding_setup(int ipv6, const char *ext_if_name6)
+int server_forwarding_setup(int is_ipv6, const char *ext_if_name)
 {
-    (void) ipv6;
-    (void) ext_if_name6;
+    (void) is_ipv6;
+    (void) ext_if_name;
     return 0;
 }
 #endif
@@ -830,7 +829,10 @@ Cmds firewall_ipv6_cmds(int is_server, int ipv6)
 #ifdef __FreeBSD__
             "sysctl -w net.inet6.ip6.rfc6204w3=1",
 #endif
+#ifndef __DragonFly__
+            /* DragonFly would lose its IPv6 default route with forwarding on */
             "sysctl -w net.inet6.ip6.forwarding=1",
+#endif
             "ifconfig $IF_NAME inet6 $LOCAL_TUN_IP6 $REMOTE_TUN_IP6 prefixlen 128 up", NULL
         };
         return (Cmds) { set_cmds, NULL };
@@ -866,6 +868,9 @@ Cmds firewall_ipv6_cmds(int is_server, int ipv6)
                    NULL };
         return (Cmds) { ipv6 ? set_cmds_allow : set_cmds_block, unset_cmds };
 #elif defined(__linux__)
+        if (!linux_ipv6_supported()) {
+            return (Cmds) { NULL, NULL };
+        }
         if (!ipv6) {
 #ifndef NO_DEFAULT_ROUTES
             static const char
@@ -877,7 +882,7 @@ Cmds firewall_ipv6_cmds(int is_server, int ipv6)
                                   "ip -6 rule delete not fwmark 42069 table 42069 pref 32069",
                                   "ip -6 rule delete table main suppress_prefixlength 0 pref 32068",
                                   NULL };
-            return linux_ipv6_supported() ? (Cmds) { set_cmds, unset_cmds } : (Cmds) { NULL, NULL };
+            return (Cmds) { set_cmds, unset_cmds };
 #else
             return (Cmds) { NULL, NULL };
 #endif
