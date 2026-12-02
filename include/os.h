@@ -34,8 +34,9 @@ int shell_cmd(const char *substs[][2], const char *args_str, int silent);
 int get_default_gw_ip(char *gw, size_t sizeof_gw, int is_ipv6);
 
 /*
- * Returns 1 and the gateway if the server is reached through a router, 0 if it's on the local
- * network. Returns 2 if it would go through the VPN or a blackhole.
+ * Returns 1 and the router's address if the server is reached through a router.
+ * Returns 0 if the server is on the local network.
+ * Returns 2 if the route to the server goes into the VPN or a blackhole.
  */
 int get_endpoint_gw_ip(const char *server_ip, int is_ipv6, const char *tun_if_name, char *gw,
                        size_t sizeof_gw);

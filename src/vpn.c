@@ -38,7 +38,6 @@ typedef struct Context_ {
     int           ipv6;
     int           ipv6_available;
     int           server_is_ipv6;
-    int           ext_gw_from_default;
     int           tun_fd;
     int           client_fd;
     int           listen_fd;
@@ -383,14 +382,12 @@ static int tcp_accept(Context *context, int listen_fd)
         memcmp(context->client_ip, client_ip, sizeof context->client_ip) != 0) {
         fprintf(stderr, "Closing: a session from [%s] is already active\n", context->client_ip);
         (void) close(client_fd);
-        errno = EBUSY;
-        return -1;
+        return -2;
     }
     if (server_key_exchange(context, client_fd) != 0) {
         fprintf(stderr, "Authentication failed\n");
         (void) close(client_fd);
-        errno = EACCES;
-        return -1;
+        return -2;
     }
     memcpy(context->client_ip, client_ip, sizeof context->client_ip);
     return client_fd;
@@ -453,54 +450,43 @@ static int init_ext_gw(Context *context)
         fprintf(stderr, "Unable to automatically determine the gateway IP\n");
         return -1;
     }
-    context->ext_gw_from_default = ep == 1;
-    return 0;
-}
-
-static int update_gw_route(Context *context, const char *new_gw_ip)
-{
-    const Cmds gw_cmds = firewall_gw_cmds(0);
-
-    if (undo_cmds(context->substs, gw_cmds, &context->applied_gw, 1) != 0) {
-        fprintf(stderr, "Warning: unable to remove the old route to the server\n");
-        context->applied_gw = 0;
-    }
-    snprintf(context->ext_gw_ip, sizeof context->ext_gw_ip, "%s", new_gw_ip);
-    if (context->firewall_rules_set == 1 &&
-        apply_cmds(context->substs, gw_cmds, &context->applied_gw) != 0) {
-        context->ext_gw_ip[0] = 0;
-        return -1;
-    }
     return 0;
 }
 
 /*
- * After a network change, move the route to the server to the new gateway.
- * If the server was on the local network at startup, add that route once it no longer is.
+ * Runs before each connection, while nothing uses the route to the server.
+ * Our own route would hide how the server is reached now, so it's removed before looking again.
+ * A failed removal almost always means the system already dropped it, after a network change.
  */
 static int refresh_ext_gw(Context *context)
 {
-    char ext_gw_ip[64];
-    int  was_on_link = !context->ext_gw_from_default;
+    const Cmds gw_cmds = firewall_gw_cmds(0);
+    char       ext_gw_ip[64];
+    int        ep;
 
     if (context->wanted_ext_gw_ip != NULL) {
         return 0;
     }
-    if (was_on_link && get_endpoint_gw_ip(context->server_ip, context->server_is_ipv6,
-                                          context->if_name, ext_gw_ip, sizeof ext_gw_ip) < 1) {
-        return 0;
+    if (undo_cmds(context->substs, gw_cmds, &context->applied_gw, 1) != 0) {
+        context->applied_gw = 0;
     }
-    if (get_default_gw_ip(ext_gw_ip, sizeof ext_gw_ip, context->server_is_ipv6) != 0) {
-        return was_on_link ? -1 : 0;
+    ep = get_endpoint_gw_ip(context->server_ip, context->server_is_ipv6, context->if_name,
+                            ext_gw_ip, sizeof ext_gw_ip);
+    if (ep == 2 && get_default_gw_ip(ext_gw_ip, sizeof ext_gw_ip, context->server_is_ipv6) != 0) {
+        /* No default router to switch to, so keep the one we had */
+        snprintf(ext_gw_ip, sizeof ext_gw_ip, "%s", context->ext_gw_ip);
     }
-    if (strcmp(ext_gw_ip, context->ext_gw_ip) == 0) {
-        return 0;
-    }
-    printf("Gateway changed from [%s] to [%s]\n", context->ext_gw_ip, ext_gw_ip);
-    if (update_gw_route(context, ext_gw_ip) != 0) {
+    if (ep < 0 || (ep == 2 && ext_gw_ip[0] == 0)) {
         return -1;
     }
-    context->ext_gw_from_default = 1;
+    if (strcmp(ext_gw_ip, context->ext_gw_ip) != 0) {
+        printf("Gateway changed from [%s] to [%s]\n", context->ext_gw_ip, ext_gw_ip);
+        snprintf(context->ext_gw_ip, sizeof context->ext_gw_ip, "%s", ext_gw_ip);
+    }
+    if (context->firewall_rules_set == 1 &&
+        apply_cmds(context->substs, gw_cmds, &context->applied_gw) != 0) {
+        return -1;
+    }
     return 0;
 }
 #endif
@@ -625,8 +611,8 @@ static int event_loop(Context *context)
     }
     if (fds[POLLFD_LISTENER].revents & POLLIN) {
         new_client_fd = tcp_accept(context, context->listen_fd);
-        if (new_client_fd == -1) {
-            if (errno != EBUSY && errno != EACCES) {
+        if (new_client_fd < 0) {
+            if (new_client_fd == -1) {
                 perror("Accepting a new client failed");
             }
             return 0;

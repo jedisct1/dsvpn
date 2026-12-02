@@ -651,9 +651,9 @@ static int linux_enable_sysctl(const char *path)
 }
 
 /*
- * Skipped when that address family has no uplink.
- * Only turn forwarding on when it's off, so containers with a read-only /proc/sys still work.
- * With IPv6 forwarding on, the uplink needs accept_ra=2 to keep its default route.
+ * Turns on forwarding for one address family, unless that family has no uplink.
+ * It's only written when it's off, so containers with a read-only /proc/sys still work.
+ * For IPv6, the uplink must keep accepting router advertisements or it loses its default route.
  */
 int server_forwarding_setup(int is_ipv6, const char *ext_if_name)
 {
